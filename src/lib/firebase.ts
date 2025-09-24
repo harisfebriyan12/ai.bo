@@ -1,9 +1,7 @@
 
 import { initializeApp, getApps, getApp, FirebaseApp } from "firebase/app";
 import { getAuth, connectAuthEmulator } from "firebase/auth";
-import { getFirestore, connectFirestoreEmulator, doc, setDoc, serverTimestamp, getDoc, DocumentData, collection, getDocs, orderBy, query } from "firebase/firestore";
-import { getStorage, connectStorageEmulator } from "firebase/storage";
-import { Message } from "./types";
+import { SupabaseClient } from "./supabase-client";
 
 const firebaseConfig = {
   apiKey: "AIzaSyAduOO_NDcYHBGCx6miU4viAbF63rNUESg",
@@ -25,11 +23,8 @@ function initializeFirebaseApp(): FirebaseApp {
 
 const app = initializeFirebaseApp();
 const auth = getAuth(app);
-const db = getFirestore(app);
-const storage = getStorage(app);
 
 if (typeof window !== 'undefined' && window.location.hostname === 'localhost') {
-    // Emulator connection logic can remain for auth purposes
     if (process.env.NEXT_PUBLIC_FIREBASE_AUTH_EMULATOR_HOST) {
         try {
             connectAuthEmulator(auth, `http://${process.env.NEXT_PUBLIC_FIREBASE_AUTH_EMULATOR_HOST}`, { disableWarnings: true });
@@ -37,83 +32,41 @@ if (typeof window !== 'undefined' && window.location.hostname === 'localhost') {
             console.error("Auth emulator connection failed.", e);
         }
     }
-    if (process.env.NEXT_PUBLIC_FIREBASE_FIRESTORE_EMULATOR_HOST) {
-        const [host, port] = process.env.NEXT_PUBLIC_FIREBASE_FIRESTORE_EMULATOR_HOST.split(':');
-        try {
-            connectFirestoreEmulator(db, host, parseInt(port));
-        } catch(e) {
-            console.error("Firestore emulator connection failed.", e);
-        }
-    }
-    if (process.env.NEXT_PUBLIC_FIREBASE_STORAGE_EMULATOR_HOST) {
-        const [host, port] = process.env.NEXT_PUBLIC_FIREBASE_STORAGE_EMULATOR_HOST.split(':');
-        try {
-            connectStorageEmulator(storage, host, parseInt(port));
-        } catch (e) {
-            console.error("Storage emulator connection failed.", e);
-        }
-    }
 }
 
-const removeUndefined = (obj: DocumentData): DocumentData => {
-    const newObj: DocumentData = {};
-    Object.keys(obj).forEach(key => {
-        if (obj[key] !== undefined) {
-            newObj[key] = obj[key];
-        }
-    });
-    return newObj;
-}
-
-export const setUserData = async (uid: string, data: object, isNewUser: boolean = false) => {
-    const userRef = doc(db, 'users', uid);
-    const cleanData = removeUndefined(data);
+// User data operations using Supabase
+export const setUserData = async (firebaseUid: string, data: {
+    email?: string
+    fullName?: string
+    photoDataUrl?: string
+    birthDate?: Date
+}, isNewUser: boolean = false) => {
+    const userData: any = {};
     
-    const dataToSet: DocumentData = {
-        ...cleanData,
-    };
-
-    if (isNewUser) {
-        dataToSet.createdAt = serverTimestamp();
-    }
-
-    return await setDoc(userRef, dataToSet, { merge: !isNewUser });
+    if (data.email) userData.email = data.email;
+    if (data.fullName) userData.full_name = data.fullName;
+    if (data.photoDataUrl) userData.photo_data_url = data.photoDataUrl;
+    if (data.birthDate) userData.birth_date = data.birthDate.toISOString().split('T')[0];
+    
+    return await SupabaseClient.createOrUpdateUser(firebaseUid, userData);
 };
 
-export const getUserData = async (uid: string): Promise<DocumentData | null> => {
-    const userRef = doc(db, 'users', uid);
-    const docSnap = await getDoc(userRef);
-    if (docSnap.exists()) {
-        return docSnap.data();
+export const getUserData = async (firebaseUid: string) => {
+    const user = await SupabaseClient.getUserByFirebaseUid(firebaseUid);
+    if (user) {
+        return {
+            fullName: user.full_name,
+            email: user.email,
+            photoDataUrl: user.photo_data_url,
+            birthDate: user.birth_date ? new Date(user.birth_date) : null,
+            createdAt: { toDate: () => new Date(user.created_at) }
+        };
     }
     return null;
-}
-
-export const getAllUserChats = async (uid: string): Promise<Record<string, Message[]>> => {
-    const chatsRef = collection(db, `users/${uid}/chats`);
-    const chatsSnapshot = await getDocs(chatsRef);
-    const allChats: Record<string, Message[]> = {};
-
-    for (const chatDoc of chatsSnapshot.docs) {
-        const chatId = chatDoc.id;
-        const messagesRef = collection(db, `users/${uid}/chats/${chatId}/messages`);
-        const messagesQuery = query(messagesRef, orderBy('createdAt', 'asc'));
-        const messagesSnapshot = await getDocs(messagesQuery);
-        
-        const messages = messagesSnapshot.docs.map(doc => {
-            const data = doc.data();
-            return {
-                id: doc.id,
-                ...data,
-                createdAt: data.createdAt.toDate(),
-            } as Message;
-        });
-
-        allChats[chatId] = messages;
-    }
-
-    return allChats;
 };
 
+export const getAllUserChats = async (firebaseUid: string) => {
+    return await SupabaseClient.getAllUserChats(firebaseUid);
+};
 
-export { app, auth, db };
+export { app, auth };

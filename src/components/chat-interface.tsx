@@ -5,6 +5,7 @@ import { useState, useRef, useEffect, useCallback } from 'react';
 import { useAuth } from '@/hooks/use-auth';
 import { getAiResponse, describeImageAction, generateImageAction, detectImagePromptAction, editImageAction } from '@/app/actions';
 import { Message } from '@/lib/types';
+import { SupabaseClient } from '@/lib/supabase-client';
 
 import Image from 'next/image';
 import { ScrollArea } from '@/components/ui/scroll-area';
@@ -71,6 +72,7 @@ export default function ChatInterface({ chatId: initialChatId }: ChatInterfacePr
   const router = useRouter();
 
   const [messages, setMessages] = useState<Message[]>([]);
+  const [currentChatId, setCurrentChatId] = useState<string | null>(initialChatId);
   const [input, setInput] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const [isBotTyping, setIsBotTyping] = useState(false);
@@ -82,18 +84,64 @@ export default function ChatInterface({ chatId: initialChatId }: ChatInterfacePr
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    // Clear state when the chat ID changes (e.g., navigating to a new chat)
-    setMessages([]);
-    setInput('');
-    setImagePreview(null);
-    setIsLoading(false);
-    setIsBotTyping(false);
+    const loadChatData = async () => {
+      if (initialChatId && user) {
+        try {
+          const chatData = await SupabaseClient.getChatWithMessages(initialChatId);
+          if (chatData) {
+            setMessages(chatData.messages);
+            setCurrentChatId(initialChatId);
+          }
+        } catch (error) {
+          console.error('Error loading chat:', error);
+          toast({
+            variant: 'destructive',
+            title: 'Error',
+            description: 'Failed to load chat history'
+          });
+        }
+      } else {
+        // Clear state for new chat
+        setMessages([]);
+        setCurrentChatId(null);
+      }
+      setInput('');
+      setImagePreview(null);
+      setIsLoading(false);
+      setIsBotTyping(false);
+    };
+
+    loadChatData();
   }, [initialChatId]);
   
   const addMessage = (message: Message) => {
     setMessages(prev => [...prev, message]);
   };
 
+  const saveMessageToSupabase = async (chatId: string, message: Omit<Message, 'id' | 'createdAt'>) => {
+    try {
+      await SupabaseClient.addMessage(chatId, message);
+    } catch (error) {
+      console.error('Error saving message:', error);
+    }
+  };
+
+  const createNewChatIfNeeded = async (firstMessage: string): Promise<string> => {
+    if (currentChatId) return currentChatId;
+    
+    if (!user?.uid) throw new Error('User not authenticated');
+    
+    // Generate title from first message (first 50 chars)
+    const title = firstMessage.length > 50 ? firstMessage.substring(0, 50) + '...' : firstMessage;
+    
+    const newChatId = await SupabaseClient.createChat(user.uid, title);
+    setCurrentChatId(newChatId);
+    
+    // Update URL to reflect new chat
+    router.push(`/chat/${newChatId}`);
+    
+    return newChatId;
+  };
   const updateMessage = (id: string, updates: Partial<Message>) => {
     setMessages(prev => 
         prev.map(m => m.id === id ? { ...m, ...updates } : m)
@@ -232,6 +280,23 @@ export default function ChatInterface({ chatId: initialChatId }: ChatInterfacePr
     
     // Add user message to state
     addMessage(userMessageContent);
+    
+    // Create chat if needed and save user message
+    let chatId = currentChatId;
+    try {
+      chatId = await createNewChatIfNeeded(input);
+      await saveMessageToSupabase(chatId, {
+        role: userMessageContent.role,
+        content: userMessageContent.content,
+        image: userMessageContent.image,
+        generatedImage: userMessageContent.generatedImage,
+        suggestion: userMessageContent.suggestion,
+        sentiment: userMessageContent.sentiment
+      });
+    } catch (error) {
+      console.error('Error creating chat or saving message:', error);
+    }
+    
     const historyWithCurrentUserMessage = [...messages, userMessageContent];
     
     const currentInput = input;
@@ -246,13 +311,14 @@ export default function ChatInterface({ chatId: initialChatId }: ChatInterfacePr
          const placeholderMessageId = (Date.now() + 1).toString();
          const wantsToEdit = isEditPrompt(currentInput);
          
-         addMessage({
+         const botMessage: Message = {
             id: placeholderMessageId,
             role: 'bot',
             content: wantsToEdit ? 'Baik, saya coba ubah gambarnya...' : 'Menganalisis gambar...',
             isLoadingImage: true,
             createdAt: new Date(),
-         });
+         };
+         addMessage(botMessage);
          
          if (wantsToEdit) {
             // Handle image-to-image editing
@@ -263,6 +329,15 @@ export default function ChatInterface({ chatId: initialChatId }: ChatInterfacePr
                     generatedImage: result.imageDataUri, 
                     isLoadingImage: false 
                 });
+                
+                // Save bot response to Supabase
+                if (chatId) {
+                  await saveMessageToSupabase(chatId, {
+                    role: 'bot',
+                    content: 'Ini versi barunya:',
+                    generatedImage: result.imageDataUri
+                  });
+                }
             } catch (editError) {
                 console.error("Image edit error:", editError);
                 updateMessage(placeholderMessageId, { 
@@ -280,6 +355,15 @@ export default function ChatInterface({ chatId: initialChatId }: ChatInterfacePr
                   suggestion: result.suggestion, 
                   isLoadingImage: false 
               });
+              
+              // Save bot response to Supabase
+              if (chatId) {
+                await saveMessageToSupabase(chatId, {
+                  role: 'bot',
+                  content: result.response,
+                  suggestion: result.suggestion
+                });
+              }
             } catch (describeError) {
               console.error("Image describe error:", describeError);
               updateMessage(placeholderMessageId, { 
@@ -307,12 +391,21 @@ export default function ChatInterface({ chatId: initialChatId }: ChatInterfacePr
                 const fullResponse = await getAiResponse({ prompt: currentInput, history: historyForAi });
                 setIsBotTyping(false);
 
-                addMessage({ 
+                const botMessage: Message = { 
                     id: (Date.now() + 1).toString(), 
                     role: 'bot', 
                     content: fullResponse, 
                     createdAt: new Date()
-                });
+                };
+                addMessage(botMessage);
+                
+                // Save bot response to Supabase
+                if (chatId) {
+                  await saveMessageToSupabase(chatId, {
+                    role: 'bot',
+                    content: fullResponse
+                  });
+                }
             } catch (chatError) {
                 console.error('Chat generation error:', chatError);
                 setIsBotTyping(false);
@@ -339,7 +432,7 @@ export default function ChatInterface({ chatId: initialChatId }: ChatInterfacePr
     }
   };
   
-  const showWelcomeMessage = !initialChatId && messages.length === 0;
+  const showWelcomeMessage = !currentChatId && messages.length === 0;
 
   return (
     <TooltipProvider>

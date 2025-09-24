@@ -10,7 +10,6 @@ export interface Message {
     suggestion?: string;
     sentiment?: 'positive' | 'negative' | 'neutral';
     isLoadingImage?: boolean;
-    isEdit?: boolean;
 }
 
 export interface Chat {

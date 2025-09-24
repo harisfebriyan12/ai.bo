@@ -7,7 +7,7 @@ import { describeImage, DescribeImageInput, DescribeImageOutput } from "@/ai/flo
 import { generateImage, GenerateImageInput, GenerateImageOutput } from "@/ai/flows/generate-image";
 import { detectImagePrompt, DetectImagePromptInput, DetectImagePromptOutput } from "@/ai/flows/detect-image-prompt";
 import { editImage, EditImageInput, EditImageOutput } from "@/ai/flows/edit-image";
-import { getAllUserChats } from "@/lib/firebase";
+import { SupabaseClient } from "@/lib/supabase-client";
 import { Message } from "@/lib/types";
 
 
@@ -39,7 +39,7 @@ export async function exportChatsAction(uid: string): Promise<Record<string, Mes
     if (!uid) {
         throw new Error("User not authenticated");
     }
-    const chats = await getAllUserChats(uid);
+    const chats = await SupabaseClient.getAllUserChats(uid);
     // Convert Date objects to ISO strings for serialization
     const serializableChats: Record<string, any[]> = {};
     for (const chatId in chats) {

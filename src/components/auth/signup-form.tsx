@@ -65,9 +65,9 @@ export function SignupForm() {
       await updateProfile(user, { displayName: values.fullName });
       
       await setUserData(user.uid, {
-        fullName: values.fullName,
         email: values.email,
-        birthDate: values.birthDate,
+        fullName: values.fullName,
+        birthDate: values.birthDate
       });
 
       toast({
@@ -100,10 +100,10 @@ export function SignupForm() {
       const user = result.user;
 
       await setUserData(user.uid, {
-          fullName: user.displayName,
           email: user.email,
-          photoURL: user.photoURL,
-      }, true); // Use merge: false for new sign-ups via Google to set initial data
+          fullName: user.displayName,
+          photoDataUrl: user.photoURL,
+      }, true);
 
       router.push("/");
     } catch (error: any) {
